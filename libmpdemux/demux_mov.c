@@ -1131,8 +1131,10 @@ static int gen_sh_video(sh_video_t* sh, mov_track_t* trak, int timescale) {
 //		   printf("pos=%d max=%d\n",pos,trak->stdata_len);
 		  }
 		}
-		sh->fps=trak->timescale/
-		    ((trak->durmap_size>=1)?(float)trak->durmap[0].dur:1);
+		if (trak->durmap_size > 1 && trak->length > 0 && trak->samples_size > 1)
+		    sh->fps = (float)trak->timescale * (float)trak->samples_size / (float)trak->length;
+		else
+		    sh->fps = trak->timescale / ((trak->durmap_size >= 1) ? (float)trak->durmap[0].dur : 1);
 		sh->frametime=1.0f/sh->fps;
 
 		sh->disp_w=trak->stdata[25]|(trak->stdata[24]<<8);
@@ -2105,19 +2107,36 @@ static mov_track_t *stream_track(mov_priv_t *priv, demux_stream_t *ds) {
   return NULL;
 }
 
-// return value:
-//     0 = EOF or no stream found
-//     1 = successfully read a packet
-static int demux_mov_fill_buffer(demuxer_t *demuxer,demux_stream_t* ds){
+#ifdef __DJGPP__
+static off_t mov_track_next_pos(mov_track_t *trak)
+{
+    if (!trak)
+        return -1;
+    if (trak->samplesize)
+        return (trak->pos < trak->chunks_size) ? trak->chunks[trak->pos].pos : -1;
+    int frame = trak->pos;
+    if (trak->type == MOV_TRAK_VIDEO && trak->editlist_size >= 1) {
+        int epos = trak->editlist_pos;
+        if (frame < trak->editlist[epos].start_frame)
+            epos = 0;
+        while (epos < trak->editlist_size - 1 &&
+               frame >= trak->editlist[epos + 1].start_frame)
+            ++epos;
+        if (frame >= trak->editlist[epos].start_frame + trak->editlist[epos].frames)
+            return -1;
+        frame = frame - trak->editlist[epos].start_frame + trak->editlist[epos].start_sample;
+    } else if (frame >= trak->samples_size)
+        return -1;
+    return trak->samples[frame].pos;
+}
+#endif
+
+static int mov_read_one_packet(demuxer_t *demuxer, demux_stream_t *ds, mov_track_t *trak)
+{
     mov_priv_t* priv=demuxer->priv;
-    mov_track_t* trak=NULL;
     float pts;
     int x;
     off_t pos;
-
-    if (ds->eof) return 0;
-    trak = stream_track(priv, ds);
-    if (!trak) return 0;
 
 if(trak->samplesize){
     // read chunk:
@@ -2224,7 +2243,37 @@ if(trak->pos==0 && trak->stream_header_len>0){
     }
 
     return 1;
+}
 
+// return value:
+//     0 = EOF or no stream found
+//     1 = successfully read a packet
+static int demux_mov_fill_buffer(demuxer_t *demuxer,demux_stream_t* ds){
+    mov_priv_t* priv=demuxer->priv;
+    mov_track_t* trak=NULL;
+
+    if (ds->eof) return 0;
+    trak = stream_track(priv, ds);
+    if (!trak) return 0;
+
+#ifdef __DJGPP__
+    off_t target_pos = mov_track_next_pos(trak);
+    if (target_pos < 0)
+        return 0;
+    demux_stream_t *other_ds = (ds == demuxer->video) ? demuxer->audio :
+                               ((ds == demuxer->audio) ? demuxer->video : NULL);
+    if (other_ds && !other_ds->eof) {
+        mov_track_t *other_trak = stream_track(priv, other_ds);
+        while (other_ds->packs < MAX_PACKS && other_ds->bytes < MAX_PACK_BYTES) {
+            off_t other_pos = mov_track_next_pos(other_trak);
+            if (other_pos < 0 || other_pos >= target_pos)
+                break;
+            if (!mov_read_one_packet(demuxer, other_ds, other_trak))
+                break;
+        }
+    }
+#endif
+    return mov_read_one_packet(demuxer, ds, trak);
 }
 
 static float mov_seek_track(mov_track_t* trak,float pts,int flags){

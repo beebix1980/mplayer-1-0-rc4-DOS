@@ -53,7 +53,11 @@
 #define STREAMTYPE_RADIO 19
 #define STREAMTYPE_BLURAY 20
 
+#ifdef __DJGPP__
+#define STREAM_BUFFER_SIZE 32768
+#else
 #define STREAM_BUFFER_SIZE 2048
+#endif
 
 #define VCD_SECTOR_SIZE 2352
 #define VCD_SECTOR_OFFS 24
