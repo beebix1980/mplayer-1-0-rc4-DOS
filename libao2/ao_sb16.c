@@ -10,6 +10,7 @@
 #include <pc.h>
 #include <sys/nearptr.h>
 #include <sys/movedata.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -38,13 +39,14 @@ static int sb_dma16 = 5;
 
 static int dma_selector = -1;
 static uint32_t dma_buffer_phys = 0;
-static int total_size = 0x8000u;
+static int total_size = 0x10000u;
 static int block_size = 4096;
 static int write_pos = 0;
 static int last_play_pos = 0;
 static int buffered_bytes = 0;
 static int dma_silenced = 1;
-static uint8_t zero_buf[0x8000];
+static uclock_t last_dma_tick = 0;
+static uint8_t zero_buf[0x10000];
 
 static uint8_t orig_pic1_mask = 0xff;
 static uint8_t orig_pic2_mask = 0xff;
@@ -296,6 +298,7 @@ static int init(int rate, int channels, int format, int flags) {
 	buffered_bytes = 0;
 	dma_silenced = 1;
 	play_called = 0;
+	last_dma_tick = uclock();
 
 	return 1;
 }
@@ -321,9 +324,15 @@ static void silence_dma_range(int start, int len) {
 static void update_dma_state(void) {
 	if (!dma_buffer_phys) return;
 
+	uclock_t now = uclock();
 	int play_pos = dma_get_play_pos();
 	int played = play_pos - last_play_pos;
 	if (played < 0) played += total_size;
+
+	int est_played = (int)(((now - last_dma_tick) * ao_data.bps) / UCLOCKS_PER_SEC);
+	last_dma_tick = now;
+	if (est_played - played >= (total_size >> 1))
+		played = total_size;
 
 	if (played > 0) {
 		last_play_pos = play_pos;
@@ -336,7 +345,7 @@ static void update_dma_state(void) {
 			}
 		} else {
 			buffered_bytes -= played;
-			if (buffered_bytes < (total_size >> 1) && !dma_silenced) {
+			if (buffered_bytes < (total_size >> 2) && !dma_silenced) {
 				silence_dma_range(write_pos, total_size - buffered_bytes);
 				dma_silenced = 1;
 			}
@@ -368,6 +377,7 @@ static void reset(void) {
 		last_play_pos = write_pos = dma_get_play_pos();
 		buffered_bytes = 0;
 		dma_silenced = 1;
+		last_dma_tick = uclock();
 	}
 }
 
@@ -435,6 +445,9 @@ static void audio_pause(void) {
 /* resumes playback */
 static void audio_resume(void) {
 	/* 0xD6 resumes playback */
-	if (dma_buffer_phys) sb16_dsp_write(sb_port, 0xD6);
+	if (dma_buffer_phys) {
+		last_dma_tick = uclock();
+		sb16_dsp_write(sb_port, 0xD6);
+	}
 }
 
