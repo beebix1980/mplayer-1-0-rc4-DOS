@@ -27,6 +27,11 @@
 
 #include "font_load.h"
 #include "mp_msg.h"
+#ifdef __DJGPP__
+#include <stdint.h>
+#include <dpmi.h>
+#include <sys/nearptr.h>
+#endif
 
 raw_file* load_raw(char *name,int verbose){
     int bpp;
@@ -357,4 +362,113 @@ fail_out:
 #ifndef CONFIG_FREETYPE
 void render_one_glyph(font_desc_t *desc, int c) {}
 int kerning(font_desc_t *desc, int prevc, int c) { return 0; }
+#endif
+
+#ifdef __DJGPP__
+static uint8_t djgpp_map_cp437(int c)
+{
+    switch (c) {
+    case 0x01: return 0x10; /* OSD_PLAY -> ► */
+    case 0x02: return 0xBA; /* OSD_PAUSE -> ║ */
+    case 0x03: return 0xFE; /* OSD_STOP -> ■ */
+    case 0x04: return 0x11; /* OSD_REW -> ◄ */
+    case 0x05: return 0x10; /* OSD_FFW -> ► */
+    case 0x06: return 0x0F; /* OSD_CLOCK -> ☼ */
+    case 0x09: return 0x0E; /* OSD_VOLUME -> ♫ */
+    case 0x10: return '[';  /* OSD_PB_START */
+    case 0x11: return 0xDB; /* OSD_PB_0 -> █ */
+    case 0x12: return ']';  /* OSD_PB_END */
+    case 0x13: return 0xB0; /* OSD_PB_1 -> ░ */
+    case 0xC4: return 0x8E; /* Ä */
+    case 0xD6: return 0x99; /* Ö */
+    case 0xDC: return 0x9A; /* Ü */
+    case 0xDF: return 0xE1; /* ß */
+    case 0xE4: return 0x84; /* ä */
+    case 0xF6: return 0x94; /* ö */
+    case 0xFC: return 0x81; /* ü */
+    case 0xC9: return 0x90; /* É */
+    case 0xE9: return 0x82; /* é */
+    case 0xE8: return 0x8A; /* è */
+    case 0xEA: return 0x88; /* ê */
+    case 0xE1: return 0xA0; /* á */
+    case 0xED: return 0xA1; /* í */
+    case 0xF3: return 0xA2; /* ó */
+    case 0xFA: return 0xA3; /* ú */
+    case 0xF1: return 0xA4; /* ñ */
+    case 0xD1: return 0xA5; /* Ñ */
+    default:   return (uint8_t)c;
+    }
+}
+
+font_desc_t *djgpp_create_vga_rom_font(void)
+{
+    enum { CW = 10, CH = 18, W = 256 * CW, H = CH };
+    font_desc_t *desc = calloc(1, sizeof(font_desc_t));
+    raw_file *pic_a = calloc(1, sizeof(raw_file));
+    raw_file *pic_b = calloc(1, sizeof(raw_file));
+    uint8_t *bmp_a = calloc(1, W * H);
+    uint8_t *bmp_b = calloc(1, W * H);
+    if (!desc || !pic_a || !pic_b || !bmp_a || !bmp_b) {
+        free(bmp_b);
+        free(bmp_a);
+        free(pic_b);
+        free(pic_a);
+        free(desc);
+        return NULL;
+    }
+
+    __dpmi_regs regs;
+    memset(&regs, 0, sizeof(regs));
+    regs.x.ax = 0x1130;
+    regs.h.bh = 0x06;
+    __dpmi_int(0x10, &regs);
+    const uint8_t *rom16 = (const uint8_t *)(__djgpp_conventional_base +
+                           ((uint32_t)regs.x.es << 4) + regs.x.bp);
+
+    pic_a->w = pic_b->w = W;
+    pic_a->h = pic_b->h = H;
+    pic_a->c = pic_b->c = 256;
+    pic_a->bmp = bmp_a;
+    pic_b->bmp = bmp_b;
+    desc->pic_a[0] = pic_a;
+    desc->pic_b[0] = pic_b;
+    desc->spacewidth = 8;
+    desc->charspace = 0;
+    desc->height = H;
+
+    for (int c = 0; c < 256; c++) {
+        uint8_t g = djgpp_map_cp437(c);
+        const uint8_t *glyph = rom16 + ((unsigned)g << 4);
+        int x0 = c * CW;
+        for (int y = 0; y < 16; y++) {
+            uint8_t bits = glyph[y];
+            for (int x = 0; x < 8; x++) {
+                if (bits & (0x80 >> x)) {
+                    int px = x0 + x + 1;
+                    int py = y + 1;
+                    bmp_b[py * W + px] = 255;
+                    bmp_a[py * W + px] = 1;
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int dx = -1; dx <= 1; dx++) {
+                            int idx = (py + dy) * W + (px + dx);
+                            if (!bmp_a[idx])
+                                bmp_a[idx] = 1;
+                        }
+                    }
+                }
+            }
+        }
+        desc->start[c] = x0;
+        desc->width[c] = CW;
+        desc->font[c] = 0;
+    }
+    for (int c = 256; c < 65536; c++) {
+        desc->start[c] = '?' * CW;
+        desc->width[c] = CW;
+        desc->font[c] = 0;
+    }
+    desc->font[' '] = -1;
+    desc->width[' '] = desc->spacewidth;
+    return desc;
+}
 #endif

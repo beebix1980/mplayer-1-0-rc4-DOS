@@ -112,5 +112,8 @@ void blur(unsigned char *buffer, unsigned short *tmp2, int width, int height,
 
 raw_file* load_raw(char *name,int verbose);
 font_desc_t* read_font_desc(const char* fname,float factor,int verbose);
+#ifdef __DJGPP__
+font_desc_t* djgpp_create_vga_rom_font(void);
+#endif
 
 #endif /* MPLAYER_FONT_LOAD_H */
