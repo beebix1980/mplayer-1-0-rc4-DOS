@@ -30,7 +30,9 @@
 #include "timer.h"
 
 const char timer_name[] =
-#ifdef HAVE_NANOSLEEP
+#ifdef __DJGPP__
+    "uclock()";
+#elif defined(HAVE_NANOSLEEP)
     "nanosleep()";
 #else
     "usleep()";
@@ -38,7 +40,12 @@ const char timer_name[] =
 
 int usec_sleep(int usec_delay)
 {
-#ifdef HAVE_NANOSLEEP
+#ifdef __DJGPP__
+    uclock_t target = uclock() + ((uclock_t)usec_delay * UCLOCKS_PER_SEC) / 1000000;
+    while (uclock() < target)
+        __asm__ volatile ("pause" : : : "memory");
+    return 0;
+#elif defined(HAVE_NANOSLEEP)
     struct timespec ts;
     ts.tv_sec  =  usec_delay / 1000000;
     ts.tv_nsec = (usec_delay % 1000000) * 1000;
@@ -51,21 +58,29 @@ int usec_sleep(int usec_delay)
 // Returns current time in microseconds
 unsigned int GetTimer(void)
 {
+#ifdef __DJGPP__
+    return (unsigned int)((uclock() * 1000000ULL) / UCLOCKS_PER_SEC);
+#else
     struct timeval tv;
     //float s;
     gettimeofday(&tv,NULL);
     //s = tv.tv_usec; s *= 0.000001; s += tv.tv_sec;
     return tv.tv_sec * 1000000 + tv.tv_usec;
+#endif
 }
 
 // Returns current time in milliseconds
 unsigned int GetTimerMS(void)
 {
+#ifdef __DJGPP__
+    return (unsigned int)((uclock() * 1000ULL) / UCLOCKS_PER_SEC);
+#else
     struct timeval tv;
     //float s;
     gettimeofday(&tv,NULL);
     //s = tv.tv_usec; s *= 0.000001; s += tv.tv_sec;
     return tv.tv_sec * 1000 + tv.tv_usec / 1000;
+#endif
 }
 
 static unsigned int RelativeTime = 0;
