@@ -410,12 +410,53 @@ static void draw_osd(void)
  }
 }
 
+#ifdef __DJGPP__
+int djgpp_show_hud = 0;
+char djgpp_hud_line[128] = "";
+
+static void vesa_draw_hud(uint8_t *buf)
+{
+  if (!djgpp_show_hud || !djgpp_hud_line[0] || dstH < 10)
+    return;
+  const uint8_t *font = (const uint8_t *)(__djgpp_conventional_base + 0xFFA6E);
+  unsigned psize = PIXEL_SIZE();
+  unsigned stride = dstW * psize;
+  for (unsigned col = 0; djgpp_hud_line[col] && (col + 1) * 8 <= dstW; col++) {
+    uint8_t ch = (uint8_t)djgpp_hud_line[col] & 0x7F;
+    const uint8_t *glyph = font + (ch << 3);
+    for (unsigned r = 0; r < 8; r++) {
+      uint8_t bits = glyph[r];
+      uint8_t *dst = buf + (r + 1) * stride + col * 8 * psize;
+      if (psize == 2) {
+        uint16_t *p16 = (uint16_t *)dst;
+        for (unsigned b = 0; b < 8; b++)
+          p16[b] = (bits & (0x80 >> b)) ? 0xFFE0 : 0x0000;
+      } else if (psize == 4) {
+        uint32_t *p32 = (uint32_t *)dst;
+        for (unsigned b = 0; b < 8; b++)
+          p32[b] = (bits & (0x80 >> b)) ? 0x00FFFF00U : 0x00000000U;
+      } else if (psize == 3) {
+        for (unsigned b = 0; b < 8; b++) {
+          uint8_t fg = (bits & (0x80 >> b)) ? 0xFF : 0x00;
+          dst[b * 3 + 0] = 0;
+          dst[b * 3 + 1] = fg;
+          dst[b * 3 + 2] = fg;
+        }
+      }
+    }
+  }
+}
+#endif
+
 static void flip_page(void)
 {
   if( mp_msg_test(MSGT_VO,MSGL_DBG3) )
 	mp_msg(MSGT_VO,MSGL_DBG3, "vo_vesa: flip_page was called\n");
   if(flip_trigger)
   {
+#ifdef __DJGPP__
+    vesa_draw_hud(dga_buffer);
+#endif
     if(!USE_DGA_DIRECT()) vbeCopyData(dga_buffer);
     flip_trigger = 0;
   }
@@ -1169,6 +1210,11 @@ static int control(uint32_t request, void *data, ...)
   switch (request) {
   case VOCTRL_QUERY_FORMAT:
     return query_format(*((uint32_t*)data));
+#ifdef __DJGPP__
+  case VOCTRL_FULLSCREEN:
+    djgpp_show_hud ^= 1;
+    return VO_TRUE;
+#endif
   }
 
 #ifdef CONFIG_VIDIX

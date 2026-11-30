@@ -29,6 +29,8 @@
 /* 2MB stack size for decoder (e.g. FAAD2) stability under DOS */
 unsigned int _stklen = 2097152;
 #include "osdep/djgpp_fpu.h"
+extern int djgpp_show_hud;
+extern char djgpp_hud_line[128];
 #endif
 #include <fcntl.h>
 #include <limits.h>
@@ -290,7 +292,11 @@ static int softsleep=0;
        double force_fps=0;
 static int force_srate=0;
 static int audio_output_format=-1; // AF_FORMAT_UNKNOWN
+#ifdef __DJGPP__
+       int frame_dropping=1; // option  0=no drop  1= drop vo  2= drop decode
+#else
        int frame_dropping=0; // option  0=no drop  1= drop vo  2= drop decode
+#endif
 static int play_n_frames=-1;
 static int play_n_frames_mf=-1;
 
@@ -1260,10 +1266,26 @@ static void sadd_hhmmssf(char *buf, unsigned *pos, int len, float time) {
  */
 static void print_status(float a_pos, float a_v, float corr)
 {
-#ifdef __DJGPP__
-  return;
-#endif
   sh_video_t * const sh_video = mpctx->sh_video;
+#ifdef __DJGPP__
+  static unsigned int fps_last_ms = 0;
+  static int fps_last_frames = 0;
+  static float djgpp_cur_fps = 0.0f;
+  if (sh_video) {
+    unsigned int now_ms = GetTimerMS();
+    int cur_frames = sh_video->num_frames_decoded - drop_frame_cnt;
+    if (cur_frames < fps_last_frames || !fps_last_ms) {
+      fps_last_ms = now_ms;
+      fps_last_frames = cur_frames;
+    } else if (now_ms - fps_last_ms >= 500) {
+      djgpp_cur_fps = (cur_frames - fps_last_frames) * 1000.0f / (float)(now_ms - fps_last_ms);
+      fps_last_ms = now_ms;
+      fps_last_frames = cur_frames;
+    }
+    if (!djgpp_show_hud)
+      return;
+  }
+#endif
   int width;
   char *line;
   unsigned pos = 0;
@@ -1327,6 +1349,11 @@ static void print_status(float a_pos, float a_v, float corr)
   if (sh_video)
     saddf(line, &pos, width, "%d %d ", drop_frame_cnt, output_quality);
 
+#ifdef __DJGPP__
+  if (sh_video)
+    saddf(line, &pos, width, "FPS:%4.1f ", djgpp_cur_fps);
+#endif
+
 #ifdef CONFIG_STREAM_CACHE
   // cache stats
   if (stream_cache_size > 0)
@@ -1336,6 +1363,15 @@ static void print_status(float a_pos, float a_v, float corr)
   // other
   if (playback_speed != 1)
     saddf(line, &pos, width, "%4.2fx ", playback_speed);
+
+#ifdef __DJGPP__
+  if (sh_video) {
+    line[pos] = 0;
+    snprintf(djgpp_hud_line, sizeof(djgpp_hud_line), "%s", line);
+    free(line);
+    return;
+  }
+#endif
 
   // end
   if (erase_to_end_of_line) {
@@ -2105,10 +2141,6 @@ static void adjust_sync_and_print_status(int between_frames, float timing_error)
 		max_pts_correction = default_max_pts_correction;
 	    else
 		max_pts_correction = mpctx->sh_video->frametime*0.10; // +-10% of time
-#ifdef __DJGPP__
-	    if (AV_delay > 0.10 && x > max_pts_correction)
-		x = (AV_delay * 0.25f < mpctx->sh_video->frametime) ? AV_delay * 0.25f : mpctx->sh_video->frametime;
-#endif
 	    if (!between_frames) {
 		mpctx->delay+=x;
 		c_total+=x;
@@ -2956,6 +2988,10 @@ if(!codecs_file || !parse_codec_cfg(codecs_file)){
        if(!vo_font)
        vo_font=read_font_desc(MPLAYER_DATADIR "/font/font.desc",font_factor,verbose>1);
   }
+#ifdef __DJGPP__
+  if (!vo_font)
+    vo_font = djgpp_create_vga_rom_font();
+#endif
   if (sub_font_name)
     sub_font = read_font_desc(sub_font_name, font_factor, verbose>1);
   else
